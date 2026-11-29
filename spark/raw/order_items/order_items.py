@@ -13,27 +13,22 @@ def main():
         .config("spark.hadoop.fs.s3a.connection.ssl.enabled", "false")
         .config("spark.sql.sources.partitionOverwriteMode", "dynamic")
         .config("spark.sql.session.timeZone", "UTC")
-        .config("spark.sql.shuffle.partitions", "4")
         .getOrCreate()
     )
-    spark.sparkContext.setLogLevel("WARN")
     jdbc = dict(
-        url=f"jdbc:postgresql://{os.environ.get('POSTGRES_HOST', 'postgres')}:"
-            f"{os.environ.get('POSTGRES_PORT', '5432')}/{os.environ['POSTGRES_DB']}",
+        url=f"jdbc:postgresql://postgres:5432/{os.environ['POSTGRES_DB']}",
         user=os.environ["POSTGRES_USER"],
         password=os.environ["POSTGRES_PASSWORD"],
         driver="org.postgresql.Driver",
     )
-    bucket = os.environ.get("S3_BUCKET", "de-course")
-    try:
-        # Нет даты изменения/создания: инкремент по окну построить невозможно.
-        query = "SELECT order_id, product_id, quantity, unit_price, discount_amount FROM public.order_items"
-        df = spark.read.format("jdbc").options(**jdbc).option("query", query).load()
-        path = f"s3a://{bucket}/raw/order_items"
-        df.write.mode("overwrite").parquet(path)
-        print(f"Сохранено: {path}")
-    finally:
-        spark.stop()
+    bucket = "de-course"
+    # Нет даты изменения/создания: инкремент по окну построить невозможно.
+    query = "SELECT order_id, product_id, quantity, unit_price, discount_amount FROM public.order_items"
+    df = spark.read.format("jdbc").options(**jdbc).option("query", query).load()
+    path = f"s3a://{bucket}/raw/order_items"
+    df.write.mode("overwrite").parquet(path)
+    print(f"Сохранено: {path}")
+    spark.stop()
 
 
 if __name__ == "__main__":
