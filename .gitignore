@@ -4,3 +4,13 @@ logs/
 .venv/
 .DS_Store
 .user.yml
+
+.env
+checks.log
+check.log
+__pycache__/
+*.pyc
+spark-warehouse/
+metastore_db/
+derby.log
+.ipynb_checkpoints/
