@@ -1,0 +1,26 @@
+FROM curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b AS source
+USER root
+RUN curl --fail --location --retry 3 https://codeload.github.com/minio/minio/tar.gz/d10bb7e1b667c2df72c394ef1fa52ab4a6802d0f -o /tmp/minio-source.tar.gz \
+    && echo "48868ef201be0b2f5a7378e66a6834d2a19dbef39ef0fecf649ea4b505834114  /tmp/minio-source.tar.gz" | sha256sum -c -
+
+FROM golang:1.22.8-alpine@sha256:f56a8a4a1aea41bc4694728b69c219af1523aea15690cbbed82dc9bac81e6603 AS build
+ENV CGO_ENABLED=0 GOMAXPROCS=2
+COPY --from=source /tmp/minio-source.tar.gz /tmp/minio-source.tar.gz
+RUN mkdir /src && tar -xzf /tmp/minio-source.tar.gz -C /src --strip-components=1
+WORKDIR /src
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go build -p 2 -trimpath -buildvcs=false \
+    -ldflags="-s -w -X github.com/minio/minio/cmd.Version=2024-10-13T13:34:11Z -X github.com/minio/minio/cmd.ReleaseTag=RELEASE.2024-10-13T13-34-11Z -X github.com/minio/minio/cmd.CommitID=d10bb7e1b667c2df72c394ef1fa52ab4a6802d0f -X github.com/minio/minio/cmd.ShortCommitID=d10bb7e1b667" \
+    -o /out/minio .
+
+FROM alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+COPY --from=source /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=build /out/minio /usr/local/bin/minio
+COPY --from=build /src/LICENSE /licenses/minio/LICENSE
+COPY --from=build /src/CREDITS /licenses/minio/CREDITS
+LABEL org.opencontainers.image.source="https://github.com/minio/minio" \
+      org.opencontainers.image.revision="d10bb7e1b667c2df72c394ef1fa52ab4a6802d0f" \
+      org.opencontainers.image.version="RELEASE.2024-10-13T13-34-11Z"
+EXPOSE 9000 9001
+ENTRYPOINT ["/usr/local/bin/minio"]
+CMD ["server", "/data", "--address", ":9000", "--console-address", ":9001"]

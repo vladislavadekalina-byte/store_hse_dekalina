@@ -1,0 +1,138 @@
+name: hse-hw3-students
+services:
+  postgres-shop:
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
+    environment:
+      POSTGRES_USER: student
+      POSTGRES_PASSWORD: studentpass
+      POSTGRES_DB: shop
+    volumes:
+    - shop:/var/lib/postgresql/data
+    - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - pg_isready -h 127.0.0.1 -U student -d shop
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  s3:
+    build:
+      context: .
+      dockerfile: Dockerfile.minio
+    command: server /data --address :9000 --console-address :9001
+    environment:
+      MINIO_ROOT_USER: studentkey
+      MINIO_ROOT_PASSWORD: studentkey
+      MINIO_UPDATE: 'off'
+    volumes:
+    - s3:/data
+    healthcheck:
+      test:
+      - CMD-SHELL
+      - wget -q -O /dev/null http://localhost:9000/minio/health/live
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  init-s3:
+    image: curlimages/curl:8.10.1@sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b
+    depends_on:
+      s3:
+        condition: service_healthy
+    entrypoint:
+    - /bin/sh
+    - -ec
+    command:
+    - |
+      url=http://s3:9000/warehouse
+      curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 -u studentkey:studentkey -I "$$url" ||
+        curl -fsS --aws-sigv4 aws:amz:us-east-1:s3 -u studentkey:studentkey -X PUT "$$url"
+  iceberg-rest:
+    image: tabulario/iceberg-rest:1.6.0@sha256:3b7d31bdfec626b68e97531c9778a1b9119659e456fe28545a49f6aa6a9ce472
+    depends_on:
+      postgres-shop:
+        condition: service_healthy
+      init-s3:
+        condition: service_completed_successfully
+    environment:
+      CATALOG_CATALOG__IMPL: org.apache.iceberg.jdbc.JdbcCatalog
+      CATALOG_URI: jdbc:postgresql://postgres-shop:5432/iceberg_catalog
+      CATALOG_JDBC_USER: student
+      CATALOG_JDBC_PASSWORD: studentpass
+      CATALOG_WAREHOUSE: s3://warehouse/
+      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+      CATALOG_S3_ENDPOINT: http://s3:9000
+      CATALOG_S3_ACCESS__KEY__ID: studentkey
+      CATALOG_S3_SECRET__ACCESS__KEY: studentkey
+      CATALOG_S3_PATH__STYLE__ACCESS: 'true'
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: studentkey
+      AWS_SECRET_ACCESS_KEY: studentkey
+  trino:
+    mem_limit: 3g
+    restart: 'on-failure:3'
+    image: trinodb/trino:455@sha256:cb08dfd4bd58fb4bec5df09457347c6f353f82d91495305e7648b2bf1307de45
+    environment:
+      JAVA_TOOL_OPTIONS: '-Xms256m -Xmx768m -XX:ActiveProcessorCount=4'
+    depends_on:
+      iceberg-rest:
+        condition: service_started
+    ports:
+    - 127.0.0.1:${TRINO_PORT:-8195}:8080
+    volumes:
+    - ./trino-catalog:/etc/trino/catalog:ro
+  init-raw:
+    image: trinodb/trino:455@sha256:cb08dfd4bd58fb4bec5df09457347c6f353f82d91495305e7648b2bf1307de45
+    depends_on:
+      trino:
+        condition: service_healthy
+    entrypoint:
+    - /bin/bash
+    - -ec
+    command:
+    - |
+      for attempt in {1..30}; do
+        if trino --server http://trino:8080 --user student --file /lab/seed-raw.sql; then
+          exit 0
+        fi
+        sleep 3
+      done
+      exit 1
+    volumes:
+    - ./seed-raw.sql:/lab/seed-raw.sql:ro
+  airflow:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: standalone
+    depends_on:
+      postgres-shop:
+        condition: service_healthy
+      init-s3:
+        condition: service_completed_successfully
+      init-raw:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+      AIRFLOW__DATABASE__LOAD_DEFAULT_CONNECTIONS: 'false'
+      AIRFLOW__CORE__PARALLELISM: '1'
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://student:studentpass@postgres-shop/airflow
+      AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL: '5'
+      AIRFLOW__SCHEDULER__PARSING_PROCESSES: '1'
+      AIRFLOW__WEBSERVER__WORKERS: '1'
+      _AIRFLOW_DB_MIGRATE: 'true'
+      _AIRFLOW_WWW_USER_CREATE: 'true'
+      _AIRFLOW_WWW_USER_PASSWORD: student_local
+      _AIRFLOW_WWW_USER_USERNAME: student
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    ports:
+    - 127.0.0.1:${AIRFLOW_PORT:-8194}:8080
+    volumes:
+    - ./dags:/opt/airflow/dags:ro
+    - ./sql:/opt/hw3/sql:ro
+    - airflow-logs:/opt/airflow/logs
+volumes:
+  shop: null
+  s3: null
+  airflow-logs: null
